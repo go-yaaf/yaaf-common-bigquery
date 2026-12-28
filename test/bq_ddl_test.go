@@ -54,11 +54,12 @@ func TestBqddlsql(t *testing.T) {
 		t.Skip("Skipping testing in CI environment")
 	}
 
-	db, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	db, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer db.Close()
 
 	var ddl = make(map[string][]string, 0)
 
@@ -66,7 +67,7 @@ func TestBqddlsql(t *testing.T) {
 	ddl["name"] = []string{"flow-data", "mv-device-consumption"}
 	ddl["sql"] = []string{flowTableSql, deviceComsumptionMvSql}
 
-	if err := db.ExecuteDDL(ddl); err != nil {
+	if err := db.ExecuteDDL(t.Context(), ddl); err != nil {
 		t.Fatal("db.ExecuteDDL failed:  " + err.Error())
 	}
 

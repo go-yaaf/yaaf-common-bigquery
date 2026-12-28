@@ -46,11 +46,12 @@ func TestDeviceTimeLine(t *testing.T) {
 	shardKey := "etecnic-1"
 	factory := NewDeviceConsumption(shardKey)
 
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	cb := func(e entity.Entity) entity.Entity {
 		dt := e.(*DeviceConsumption)
@@ -66,7 +67,7 @@ func TestDeviceTimeLine(t *testing.T) {
 	entities, err := qa.Sum("bytes_to_srv").
 		Sum("bytes_to_client").
 		GroupBy("start_time", entity.TimePeriodCodes.DAY).
-		Compute()
+		Compute(t.Context())
 
 	if err != nil {
 		t.Fatal(err)

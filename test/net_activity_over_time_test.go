@@ -41,11 +41,12 @@ func TestNetworkActivityOverTime(t *testing.T) {
 	shardKey := "etecnic-1"
 	factory := NewNetworkActivityOverTime(shardKey)
 
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	qa := bqdb.AdvancedQuery(factory)
 	qa.Filter(F("start_time").Between(1742083200000, 1742774400000)).
@@ -53,7 +54,7 @@ func TestNetworkActivityOverTime(t *testing.T) {
 
 	entities, err := qa.GroupBy("start_time", entity.TimePeriodCodes.HOUR).
 		CountUnique("device_id").
-		Compute()
+		Compute(t.Context())
 
 	if err != nil {
 		t.Fatal(err)

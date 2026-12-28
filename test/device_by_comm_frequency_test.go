@@ -60,11 +60,12 @@ func TestDevicesByCommFrequency(t *testing.T) {
 	shardKey := "juuice-1"
 	factory := NewDevicesByCommFrequency(shardKey)
 
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	out := make([]*DevicesByCommFrequency, 0, 1000)
 	cb := func(e entity.Entity) entity.Entity {
@@ -84,7 +85,7 @@ func TestDevicesByCommFrequency(t *testing.T) {
 		Sum("bytes_to_srv").
 		Sum("bytes_to_client").
 		GroupBy("device_id", entity.TimePeriodCodes.UNDEFINED).
-		Compute()
+		Compute(t.Context())
 
 	if err != nil {
 		t.Fatal(err)

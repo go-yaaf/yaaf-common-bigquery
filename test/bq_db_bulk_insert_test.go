@@ -26,14 +26,15 @@ func TestBQBulkInsert(t *testing.T) {
 
 	   	fmt.Print(mv) */
 
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	flows := generateFlowRecords(5000)
-	affected, err := bqdb.BulkInsert(flows)
+	affected, err := bqdb.BulkInsert(t.Context(), flows)
 
 	if err != nil {
 		log.Printf("error when bulk insert: %s\n", err)

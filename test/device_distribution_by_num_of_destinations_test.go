@@ -43,17 +43,18 @@ func Test_Device_Distribution_By_Num_Of_Destinations(t *testing.T) {
 	shardKey := "etecnic-1"
 	factory := NewDeviceDestinationDistribution(shardKey)
 
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	qa := bqdb.AdvancedQuery(factory)
 
 	entities, err := qa.GroupBy("device_id", entity.TimePeriodCodes.UNDEFINED).
 		CountUnique("dst_ip").
-		Compute()
+		Compute(t.Context())
 
 	if err != nil {
 		t.Fatal(err)

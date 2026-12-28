@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"cloud.google.com/go/bigquery"
@@ -15,18 +16,35 @@ import (
 	"google.golang.org/api/iterator"
 )
 
-type countEnrty struct {
+var _ database.IAdvancedQuery = (*bqDatabaseQuery)(nil)
+
+func iteratorDoneError() error {
+	return iterator.Done
+}
+
+type countEntry struct {
 	bqTag         string
 	dbColumnAlias string
 	isUnique      bool
 }
+
 type groupByEntry struct {
 	bqTag         string
 	dbColumnAlias string
 	timePeriod    entity.TimePeriodCode
 }
 
-// BqDatabaseQuery struct for building and executing queries on BigQuery
+type structFieldMapping struct {
+	index   int
+	jsonTag string
+}
+
+var (
+	timeType            = reflect.TypeOf(time.Time{})
+	structFieldMapCache sync.Map // reflect.Type -> []structFieldMapping
+)
+
+// bqDatabaseQuery builds and executes queries against BigQuery.
 type bqDatabaseQuery struct {
 	client           *bigquery.Client
 	lastSqlStatement string
@@ -35,23 +53,23 @@ type bqDatabaseQuery struct {
 	factory  entity.EntityFactory
 	aggFuncs []string
 	groupBys []groupByEntry
-	counts   []countEnrty
+	counts   []countEntry
+	buildErr error
 
-	allFilters    [][]database.QueryFilter               // List of lists of AND filters
-	anyFilters    [][]database.QueryFilter               // List of lists of OR filters
-	ascOrders     []any                                  // List of fields for ASC order
-	descOrders    []any                                  // List of fields for DESC order
-	callbacks     []func(in entity.Entity) entity.Entity // List of entity transformation callback functions
-	page          int                                    // Page number (for pagination)
-	limit         int                                    // Page size: how many results in a page (for pagination)
-	rangeField    string                                 // Field name for range filter (must be timestamp field)
-	rangeFrom     entity.Timestamp                       // Start timestamp for range filter
-	rangeTo       entity.Timestamp                       // End timestamp for range filter
-	jsonTagToType map[string]reflect.Kind                // Holds map of Entity's field s names to their types
-	bqFieldInfo   AnalyticFielsdMap
+	allFilters  [][]database.QueryFilter               // List of lists of AND filters
+	anyFilters  [][]database.QueryFilter               // List of lists of OR filters
+	ascOrders   []string                               // Fields for ASC order
+	descOrders  []string                               // Fields for DESC order
+	callbacks   []func(in entity.Entity) entity.Entity // Entity transformation callbacks
+	page        int                                    // Page number (for pagination)
+	limit       int                                    // Page size (for pagination)
+	rangeField  string                                 // Field name for range filter (timestamp)
+	rangeFrom   entity.Timestamp                       // Start timestamp for range filter
+	rangeTo     entity.Timestamp                       // End timestamp for range filter
+	bqFieldInfo analyticFieldsMap
 }
 
-// Apply adds a callback to apply on each result entity in the query
+// Apply adds a callback to apply on each result entity in the query.
 func (s *bqDatabaseQuery) Apply(cb func(in entity.Entity) entity.Entity) database.IQuery {
 	if cb != nil {
 		s.callbacks = append(s.callbacks, cb)
@@ -59,7 +77,7 @@ func (s *bqDatabaseQuery) Apply(cb func(in entity.Entity) entity.Entity) databas
 	return s
 }
 
-// Filter adds a single field filter
+// Filter adds a single field filter.
 func (s *bqDatabaseQuery) Filter(filter database.QueryFilter) database.IQuery {
 	if filter.IsActive() {
 		s.allFilters = append(s.allFilters, []database.QueryFilter{filter})
@@ -67,7 +85,7 @@ func (s *bqDatabaseQuery) Filter(filter database.QueryFilter) database.IQuery {
 	return s
 }
 
-// Range adds a time frame filter on a specific time field
+// Range adds a time frame filter on a specific time field.
 func (s *bqDatabaseQuery) Range(field string, from entity.Timestamp, to entity.Timestamp) database.IQuery {
 	s.rangeField = field
 	s.rangeFrom = from
@@ -75,80 +93,90 @@ func (s *bqDatabaseQuery) Range(field string, from entity.Timestamp, to entity.T
 	return s
 }
 
-// MatchAll adds filters that must all be satisfied (AND)
+// MatchAll adds filters that must all be satisfied (AND).
 func (s *bqDatabaseQuery) MatchAll(filters ...database.QueryFilter) database.IQuery {
-	list := make([]database.QueryFilter, 0)
+	list := make([]database.QueryFilter, 0, len(filters))
 	for _, filter := range filters {
 		if filter.IsActive() {
 			list = append(list, filter)
 		}
 	}
-	s.allFilters = append(s.allFilters, list)
+	if len(list) > 0 {
+		s.allFilters = append(s.allFilters, list)
+	}
 	return s
 }
 
-// MatchAny adds filters where any can be satisfied (OR)
+// MatchAny adds filters where any can be satisfied (OR).
 func (s *bqDatabaseQuery) MatchAny(filters ...database.QueryFilter) database.IQuery {
-	list := make([]database.QueryFilter, 0)
+	list := make([]database.QueryFilter, 0, len(filters))
 	for _, filter := range filters {
 		if filter.IsActive() {
 			list = append(list, filter)
 		}
 	}
-	s.anyFilters = append(s.anyFilters, list)
+	if len(list) > 0 {
+		s.anyFilters = append(s.anyFilters, list)
+	}
 	return s
 }
 
-// Sort Add sort order by field,  expects sort parameter in the following form: field_name (Ascending) or field_name- (Descending)
+// Sort adds a sort order by field in the form "field_name" / "field_name+" (ASC)
+// or "field_name-" (DESC).
 func (s *bqDatabaseQuery) Sort(sort string) database.IQuery {
 	if sort == "" {
 		return s
 	}
-
-	// as a default, order will be ASC
 	if strings.HasSuffix(sort, "-") {
-		s.descOrders = append(s.descOrders, sort[0:len(sort)-1])
+		s.descOrders = append(s.descOrders, sort[:len(sort)-1])
 	} else if strings.HasSuffix(sort, "+") {
-		s.ascOrders = append(s.ascOrders, sort[0:len(sort)-1])
+		s.ascOrders = append(s.ascOrders, sort[:len(sort)-1])
 	} else {
 		s.ascOrders = append(s.ascOrders, sort)
 	}
 	return s
 }
 
-// Page sets the page number for pagination
+// Page sets the page number for pagination.
 func (s *bqDatabaseQuery) Page(page int) database.IQuery {
 	s.page = page
 	return s
 }
 
-// Limit sets the page size limit for pagination
+// Limit sets the page size limit for pagination.
 func (s *bqDatabaseQuery) Limit(limit int) database.IQuery {
 	s.limit = limit
 	return s
 }
 
-// List executes a query to get a list of entities by their IDs
-func (s *bqDatabaseQuery) List(entityIDs []string, keys ...string) ([]entity.Entity, error) {
-	// Stub for compatibility with the interface, BigQuery doesn’t support direct ID-based fetching like traditional DBs
+// List is not supported in BigQuery.
+func (s *bqDatabaseQuery) List(ctx context.Context, entityIDs []string, keys ...string) ([]entity.Entity, error) {
 	return nil, fmt.Errorf("list by IDs is not supported in BigQuery")
 }
 
-// Find executes the query based on the criteria, order, and pagination
-func (s *bqDatabaseQuery) Find(keys ...string) (out []entity.Entity, total int64, err error) {
-	ctx := context.Background()
+// Find executes the query based on the criteria, order, and pagination.
+func (s *bqDatabaseQuery) Find(ctx context.Context, keys ...string) (out []entity.Entity, total int64, err error) {
+	if s.client == nil {
+		return nil, 0, fmt.Errorf("bigquery client is not initialized")
+	}
+	if s.factory == nil {
+		return nil, 0, fmt.Errorf("entity factory is nil")
+	}
+	ctx = normalizeContext(ctx)
 
-	// Build the SQL query from filters, sorting, etc.
-	queryString := s.buildStatement()
+	queryString, params, err := s.buildStatement()
+	if err != nil {
+		return nil, 0, err
+	}
+	s.lastSqlStatement = queryString
 
-	// Execute the query
 	query := s.client.Query(queryString)
+	query.Parameters = params
 	it, err := query.Read(ctx)
 	if err != nil {
-		return nil, 0, fmt.Errorf("query execution failed: %v", err)
+		return nil, 0, fmt.Errorf("query execution failed: %w", err)
 	}
 
-	// Process rows and convert to Entity objects
 	for {
 		var row map[string]bigquery.Value
 		err := it.Next(&row)
@@ -156,39 +184,46 @@ func (s *bqDatabaseQuery) Find(keys ...string) (out []entity.Entity, total int64
 			break
 		}
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, fmt.Errorf("error reading query result: %w", err)
 		}
 
-		entity := s.factory()
-		mapToStruct(row, entity) // Assume this function maps row data to Entity
-		transformed := s.processCallbacks(entity)
-		if transformed != nil {
+		ent := s.factory()
+		if err := mapToStruct(row, ent); err != nil {
+			return nil, 0, fmt.Errorf("mapping row to entity: %w", err)
+		}
+		if transformed := s.processCallbacks(ent); transformed != nil {
 			out = append(out, transformed)
 		}
 	}
-	// Get the rows count
-	total, err = s.Count(keys...)
 
+	total, err = s.Count(ctx, keys...)
+	s.lastSqlStatement = queryString
 	return out, total, err
 }
 
-// Select executes the query and retrieves specific fields
-func (s *bqDatabaseQuery) Select(fields ...string) ([]entity.Json, error) {
-	return nil, fmt.Errorf("not implemented for BigQuery")
+// Select is not implemented for BigQuery.
+func (s *bqDatabaseQuery) Select(ctx context.Context, fields ...string) ([]entity.Json, error) {
+	return nil, fmt.Errorf("select is not implemented for BigQuery")
 }
 
-// Count executes the query based on the criteria and returns only the count of matching rows
-func (s *bqDatabaseQuery) Count(keys ...string) (int64, error) {
-	ctx := context.Background()
+// Count executes the query based on the criteria and returns the count of matching rows.
+func (s *bqDatabaseQuery) Count(ctx context.Context, keys ...string) (int64, error) {
+	if s.client == nil {
+		return 0, fmt.Errorf("bigquery client is not initialized")
+	}
+	ctx = normalizeContext(ctx)
 
-	// Build the SQL query to count rows
-	queryString := s.buildCountStatement("", "count")
+	queryString, params, err := s.buildCountStatement("", database.COUNT)
+	if err != nil {
+		return 0, err
+	}
+	s.lastSqlStatement = queryString
 
-	// Execute the query
 	query := s.client.Query(queryString)
+	query.Parameters = params
 	it, err := query.Read(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("count query execution failed: %v", err)
+		return 0, fmt.Errorf("count query execution failed: %w", err)
 	}
 
 	var count int64
@@ -199,33 +234,38 @@ func (s *bqDatabaseQuery) Count(keys ...string) (int64, error) {
 			break
 		}
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("error reading count result: %w", err)
 		}
-		if len(row) > 0 {
-			count = row[0].(int64)
+		if len(row) > 0 && row[0] != nil {
+			v, ok := row[0].(int64)
+			if !ok {
+				return 0, fmt.Errorf("unexpected count value type %T", row[0])
+			}
+			count = v
 		}
 	}
 
 	return count, nil
 }
 
-// Aggregation executes an aggregation function on the field (count, avg, sum, etc.)
-func (s *bqDatabaseQuery) Aggregation(field string, function database.AggFunc, keys ...string) (float64, error) {
-
-	if !isFunctionSupported(function) {
-		return 0, fmt.Errorf("function %s not supported", function)
+// Aggregation executes an aggregation function (count, avg, sum, min, max) on the field.
+func (s *bqDatabaseQuery) Aggregation(ctx context.Context, field string, function database.AggFunc, keys ...string) (float64, error) {
+	if s.client == nil {
+		return 0, fmt.Errorf("bigquery client is not initialized")
 	}
+	ctx = normalizeContext(ctx)
 
-	ctx := context.Background()
+	queryString, params, err := s.buildCountStatement(field, function)
+	if err != nil {
+		return 0, err
+	}
+	s.lastSqlStatement = queryString
 
-	// Build SQL for aggregation
-	queryString := s.buildCountStatement(field, string(function))
-
-	// Execute the query
 	query := s.client.Query(queryString)
+	query.Parameters = params
 	it, err := query.Read(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("aggregation query execution failed: %v", err)
+		return 0, fmt.Errorf("aggregation query execution failed: %w", err)
 	}
 
 	var result float64
@@ -236,84 +276,78 @@ func (s *bqDatabaseQuery) Aggregation(field string, function database.AggFunc, k
 			break
 		}
 		if err != nil {
-			return 0, err
+			return 0, fmt.Errorf("error reading aggregation result: %w", err)
 		}
 		if len(row) > 0 {
-			result = row[0].(float64)
+			v, err := toFloat64Value(row[0])
+			if err != nil {
+				return 0, err
+			}
+			result = v
 		}
 	}
 
 	return result, nil
 }
 
-// GroupAggregation performs a group-by aggregation on a specified field from a BigQuery table,
-// using the provided aggregation function (e.g., SUM, COUNT, AVG). It returns a map where
-// the key is the group value and the value is a tuple containing the count and the aggregation result.
-// Additionally, it returns the total sum of all aggregation results and an error if one occurs.
-//
-// Parameters:
-//   - field: The name of the field on which the aggregation function will be applied (e.g., SUM of `bytes_to_srv`).
-//   - function: The aggregation function to be used, defined by the `AggFunc` type (e.g., SUM, COUNT, AVG).
-//   - keys: Optional additional keys used for grouping. If provided, the first key will be used as the group field
-//     instead of the aggregation field.
-//
-// Returns:
-//   - map[any]entity.Tuple[int64, float64]: A map where each key is the grouped field (e.g., src_ip) and the value
-//     is a tuple containing the count and the aggregated value (e.g., total bytes).
-//   - float64: The total sum of the aggregation result across all groups.
-//   - error: An error if the query fails or the result processing encounters issues.
-//
-// Example Usage:
-//   - Grouping by a source IP (src_ip) to get the total bytes sent to a server, with SUM aggregation on `bytes_to_srv`.
-func (s *bqDatabaseQuery) GroupAggregation(field string, function database.AggFunc, keys ...string) (map[any]entity.Tuple[int64, float64], float64, error) {
-
-	// Check if the function is supported
-	if !isFunctionSupported(function) {
+// GroupAggregation performs a group-by aggregation on a specified field using the
+// provided aggregation function (SUM, COUNT, AVG, MIN, MAX).
+func (s *bqDatabaseQuery) GroupAggregation(ctx context.Context, field string, function database.AggFunc, keys ...string) (map[any]entity.Tuple[int64, float64], float64, error) {
+	if s.client == nil {
+		return nil, 0, fmt.Errorf("bigquery client is not initialized")
+	}
+	if s.buildErr != nil {
+		return nil, 0, s.buildErr
+	}
+	sqlFunc, ok := resolveAggFunc(function)
+	if !ok {
 		return nil, 0, fmt.Errorf("function %s not supported", function)
 	}
 
-	result := make(map[any]entity.Tuple[int64, float64])
-	total := float64(0)
-
-	// Build the SQL query for BigQuery
 	groupField := field
-
 	if len(keys) > 0 {
 		groupField = keys[0]
 	}
-	aggField := field // Field to perform the aggregation on
-
-	// If the function is COUNT, we'll count the number of rows, otherwise, we'll perform the function on the field
-	selectField := "*"
-	if database.AggFunc(strings.ToLower(string(function))) != database.COUNT {
-		selectField = fmt.Sprintf("CAST(`%s` AS FLOAT64)", aggField)
+	if err := validateColumnName(groupField); err != nil {
+		return nil, 0, fmt.Errorf("invalid group field: %w", err)
 	}
 
-	tableName := s.tableName()
-	where := s.buildCriteria()
+	selectExpr := "*"
+	if sqlFunc != "COUNT" {
+		if err := validateColumnName(field); err != nil {
+			return nil, 0, fmt.Errorf("invalid aggregation field: %w", err)
+		}
+		selectExpr = fmt.Sprintf("CAST(%s AS FLOAT64)", quoteIdent(field))
+	}
 
-	sql := fmt.Sprintf("SELECT %s(%s) as value, `%s` as groupField FROM `%s` %s GROUP BY groupField", function, selectField, groupField, tableName, where)
+	tableName, err := s.tableName()
+	if err != nil {
+		return nil, 0, err
+	}
 
-	// Execute the query
-	ctx := context.Background()
+	pb := &paramBuilder{}
+	where, err := s.buildCriteria(pb)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	sql := fmt.Sprintf("SELECT %s(%s) AS value, %s AS groupField FROM %s", sqlFunc, selectExpr, quoteIdent(groupField), quoteIdent(tableName))
+	if where != "" {
+		sql += " " + where
+	}
+	sql += " GROUP BY groupField"
+	s.lastSqlStatement = sql
+
+	ctx = normalizeContext(ctx)
 	query := s.client.Query(sql)
+	query.Parameters = pb.params
 	it, err := query.Read(ctx)
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to execute query: %v", err)
+		return nil, 0, fmt.Errorf("failed to execute query: %w", err)
 	}
 
-	var castToFloat64 func(bigquery.Value) float64
-	if database.AggFunc(strings.ToLower(string(function))) == database.COUNT {
-		castToFloat64 = func(v bigquery.Value) float64 {
-			return float64(v.(int64))
-		}
-	} else {
-		castToFloat64 = func(v bigquery.Value) float64 {
-			return v.(float64)
-		}
-	}
-
-	// Process the result
+	result := make(map[any]entity.Tuple[int64, float64])
+	var total float64
 	for {
 		var row map[string]bigquery.Value
 		err := it.Next(&row)
@@ -321,14 +355,14 @@ func (s *bqDatabaseQuery) GroupAggregation(field string, function database.AggFu
 			break
 		}
 		if err != nil {
-			return nil, 0, fmt.Errorf("error reading query result: %v", err)
+			return nil, 0, fmt.Errorf("error reading query result: %w", err)
 		}
 
-		// Extract the group value and the aggregation value
+		aggValue, err := toFloat64Value(row["value"])
+		if err != nil {
+			return nil, 0, err
+		}
 		groupValue := row["groupField"]
-		aggValue := castToFloat64(row["value"])
-
-		// Add the result to the map
 		result[groupValue] = entity.Tuple[int64, float64]{Key: 1, Value: aggValue}
 		total += aggValue
 	}
@@ -336,25 +370,46 @@ func (s *bqDatabaseQuery) GroupAggregation(field string, function database.AggFu
 	return result, total, nil
 }
 
-// GroupCount Execute the query based on the criteria, grouped by field and return count per group
-func (s *bqDatabaseQuery) GroupCount(field string, keys ...string) (map[any]int64, int64, error) {
-	result := make(map[any]int64)
-	total := int64(0)
-
-	// Build the SQL query for grouping by the field and counting occurrences
-	tableName := s.tableName()
-	where := s.buildCriteria()
-	sql := fmt.Sprintf("SELECT COUNT(*) as cnt, %s as groupField FROM `%s`  %s GROUP BY groupField", field, tableName, where)
-
-	// Execute the query
-	ctx := context.Background()
-	query := s.client.Query(sql)
-	it, err := query.Read(ctx)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to execute query: %v", err)
+// GroupCount executes the query grouped by field and returns the count per group.
+func (s *bqDatabaseQuery) GroupCount(ctx context.Context, field string, keys ...string) (map[any]int64, int64, error) {
+	if s.client == nil {
+		return nil, 0, fmt.Errorf("bigquery client is not initialized")
+	}
+	if s.buildErr != nil {
+		return nil, 0, s.buildErr
+	}
+	if err := validateColumnName(field); err != nil {
+		return nil, 0, fmt.Errorf("invalid group field: %w", err)
 	}
 
-	// Process the result
+	tableName, err := s.tableName()
+	if err != nil {
+		return nil, 0, err
+	}
+
+	pb := &paramBuilder{}
+	where, err := s.buildCriteria(pb)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	sql := fmt.Sprintf("SELECT COUNT(*) AS cnt, %s AS groupField FROM %s", quoteIdent(field), quoteIdent(tableName))
+	if where != "" {
+		sql += " " + where
+	}
+	sql += " GROUP BY groupField"
+	s.lastSqlStatement = sql
+
+	ctx = normalizeContext(ctx)
+	query := s.client.Query(sql)
+	query.Parameters = pb.params
+	it, err := query.Read(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to execute query: %w", err)
+	}
+
+	result := make(map[any]int64)
+	var total int64
 	for {
 		var row map[string]bigquery.Value
 		err := it.Next(&row)
@@ -362,87 +417,96 @@ func (s *bqDatabaseQuery) GroupCount(field string, keys ...string) (map[any]int6
 			break
 		}
 		if err != nil {
-			return nil, 0, fmt.Errorf("error reading query result: %v", err)
+			return nil, 0, fmt.Errorf("error reading query result: %w", err)
 		}
 
-		// Extract the group value and the count
-		groupValue := row["groupField"]
 		countValue, ok := row["cnt"].(int64)
 		if !ok {
-			return nil, 0, fmt.Errorf("unexpected value type for count result")
+			return nil, 0, fmt.Errorf("unexpected value type %T for count result", row["cnt"])
 		}
-
-		result[groupValue] = countValue
+		result[row["groupField"]] = countValue
 		total += countValue
 	}
 
 	return result, total, nil
 }
 
-// Histogram returns a time series data points based on the time field, supported intervals: Minute, Hour, Day, Week, Month
-// The data point is a calculation of the provided function on the selected field, each data point includes the number of documents and the calculated value
-func (s *bqDatabaseQuery) Histogram(field string, function database.AggFunc, timeField string, interval time.Duration, keys ...string) (map[entity.Timestamp]entity.Tuple[int64, float64], float64, error) {
-
-	// Check if the function is supported
-	if !isFunctionSupported(function) {
+// Histogram returns time series data points based on the time field.
+// Supported intervals: Minute, Hour, Day, Week, Month.
+func (s *bqDatabaseQuery) Histogram(ctx context.Context, field string, function database.AggFunc, timeField string, interval time.Duration, keys ...string) (map[entity.Timestamp]entity.Tuple[int64, float64], float64, error) {
+	if s.client == nil {
+		return nil, 0, fmt.Errorf("bigquery client is not initialized")
+	}
+	if s.buildErr != nil {
+		return nil, 0, s.buildErr
+	}
+	sqlFunc, ok := resolveAggFunc(function)
+	if !ok {
 		return nil, 0, fmt.Errorf("function %s not supported", function)
+	}
+	if err := validateColumnName(timeField); err != nil {
+		return nil, 0, fmt.Errorf("invalid time field: %w", err)
+	}
+
+	selectExpr := "*"
+	if sqlFunc != "COUNT" {
+		if err := validateColumnName(field); err != nil {
+			return nil, 0, fmt.Errorf("invalid aggregation field: %w", err)
+		}
+		selectExpr = fmt.Sprintf("CAST(%s AS FLOAT64)", quoteIdent(field))
+	}
+
+	tableName, err := s.tableName()
+	if err != nil {
+		return nil, 0, err
+	}
+
+	pb := &paramBuilder{}
+	where, err := s.buildCriteria(pb)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	intervalFormat := s.calculateDatePart(interval)
+	sql := fmt.Sprintf(
+		"SELECT %s(%s) AS value, DATE_TRUNC(TIMESTAMP_MILLIS(%s), %s) AS timeGroup FROM %s",
+		sqlFunc, selectExpr, quoteIdent(timeField), intervalFormat, quoteIdent(tableName),
+	)
+	if where != "" {
+		sql += " " + where
+	}
+	sql += " GROUP BY timeGroup ORDER BY timeGroup"
+	s.lastSqlStatement = sql
+
+	ctx = normalizeContext(ctx)
+	query := s.client.Query(sql)
+	query.Parameters = pb.params
+	it, err := query.Read(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to execute query: %w", err)
 	}
 
 	result := make(map[entity.Timestamp]entity.Tuple[int64, float64])
-	total := float64(0)
-
-	// Determine the interval format for BigQuery's date_trunc function
-	intervalFormat := s.calculateDatePart(interval)
-
-	// Build the SQL query for histogram aggregation
-	tableName := s.tableName()
-	where := s.buildCriteria()
-
-	// If the function is COUNT, we'll count the number of rows, otherwise, we'll perform the function on the field
-	selectField := "*"
-	if database.AggFunc(strings.ToLower(string(function))) != database.COUNT {
-		selectField = fmt.Sprintf("CAST(`%s` AS FLOAT64)", field)
-	}
-	var castToFloat64 func(bigquery.Value) float64
-	if database.AggFunc(strings.ToLower(string(function))) == database.COUNT {
-		castToFloat64 = func(v bigquery.Value) float64 {
-			return float64(v.(int64))
-		}
-	} else {
-		castToFloat64 = func(v bigquery.Value) float64 {
-			return v.(float64)
-		}
-	}
-	sql := fmt.Sprintf("SELECT %s(%s) as value, DATE_TRUNC(TIMESTAMP_MILLIS(%s), %s) as timeGroup FROM `%s` %s GROUP BY timeGroup ORDER BY timeGroup",
-		function, selectField, timeField, intervalFormat, tableName, where)
-
-	// Execute the query
-	ctx := context.Background()
-	query := s.client.Query(sql)
-	it, err := query.Read(ctx)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to execute query: %v", err)
-	}
-
-	// Process the result
+	var total float64
 	for {
 		var row map[string]bigquery.Value
 		err := it.Next(&row)
-		if err == iterator.Done {
+		if errors.Is(err, iterator.Done) {
 			break
 		}
 		if err != nil {
-			return nil, 0, fmt.Errorf("error reading query result: %v", err)
+			return nil, 0, fmt.Errorf("error reading query result: %w", err)
 		}
 
-		// Extract the time group and the aggregated value
 		timeGroup, ok := row["timeGroup"].(time.Time)
 		if !ok {
-			return nil, 0, fmt.Errorf("unexpected value type for time group")
+			return nil, 0, fmt.Errorf("unexpected value type %T for time group", row["timeGroup"])
 		}
-		ts := entity.Timestamp(timeGroup.UnixNano() / int64(time.Millisecond))
-		aggValue := castToFloat64(row["value"])
-
+		aggValue, err := toFloat64Value(row["value"])
+		if err != nil {
+			return nil, 0, err
+		}
+		ts := entity.Timestamp(timeGroup.UnixMilli())
 		result[ts] = entity.Tuple[int64, float64]{Key: 1, Value: aggValue}
 		total += aggValue
 	}
@@ -450,41 +514,66 @@ func (s *bqDatabaseQuery) Histogram(field string, function database.AggFunc, tim
 	return result, total, nil
 }
 
-// Histogram2D returns a two-dimensional time series data points based on the time field and an additional dimension
-// The supported aggregation functions are: count, avg, sum, min, max
-func (s *bqDatabaseQuery) Histogram2D(field string, function database.AggFunc, dim string, timeField string, interval time.Duration, keys ...string) (map[entity.Timestamp]map[any]entity.Tuple[int64, float64], float64, error) {
-	validFunctions := map[database.AggFunc]string{
-		database.COUNT: "COUNT",
-		database.SUM:   "SUM",
-		database.AVG:   "AVG",
-		database.MIN:   "MIN",
-		database.MAX:   "MAX",
+// Histogram2D returns two-dimensional time series data points based on the time field
+// and an additional dimension. Supported functions: count, avg, sum, min, max.
+func (s *bqDatabaseQuery) Histogram2D(ctx context.Context, field string, function database.AggFunc, dim string, timeField string, interval time.Duration, keys ...string) (map[entity.Timestamp]map[any]entity.Tuple[int64, float64], float64, error) {
+	if s.client == nil {
+		return nil, 0, fmt.Errorf("bigquery client is not initialized")
 	}
-	aggFunc, ok := validFunctions[function]
+	if s.buildErr != nil {
+		return nil, 0, s.buildErr
+	}
+	sqlFunc, ok := resolveAggFunc(function)
 	if !ok {
 		return nil, 0, fmt.Errorf("function %s not supported", function)
 	}
-
-	result := make(map[entity.Timestamp]map[any]entity.Tuple[int64, float64])
-	total := float64(0)
-
-	// Determine the interval format for BigQuery's date_trunc function
-	intervalFormat := s.calculateDatePart(interval)
-
-	// Build the SQL query for 2D histogram aggregation
-	tableName := s.factory().TABLE()
-	sql := fmt.Sprintf(`SELECT %s(%s) as value, DATE_TRUNC(%s, INTERVAL %s) as timeGroup, %s as dimension FROM %s.%s GROUP BY timeGroup, dimension ORDER BY timeGroup`,
-		aggFunc, field, timeField, intervalFormat, dim, s.tablePrefix, tableName)
-
-	// Execute the query
-	ctx := context.Background()
-	query := s.client.Query(sql)
-	it, err := query.Read(ctx)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to execute query: %v", err)
+	if err := validateColumnName(dim); err != nil {
+		return nil, 0, fmt.Errorf("invalid dimension field: %w", err)
+	}
+	if err := validateColumnName(timeField); err != nil {
+		return nil, 0, fmt.Errorf("invalid time field: %w", err)
 	}
 
-	// Process the result
+	selectExpr := "*"
+	if sqlFunc != "COUNT" {
+		if err := validateColumnName(field); err != nil {
+			return nil, 0, fmt.Errorf("invalid aggregation field: %w", err)
+		}
+		selectExpr = fmt.Sprintf("CAST(%s AS FLOAT64)", quoteIdent(field))
+	}
+
+	tableName, err := s.tableName()
+	if err != nil {
+		return nil, 0, err
+	}
+
+	pb := &paramBuilder{}
+	where, err := s.buildCriteria(pb)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	intervalFormat := s.calculateDatePart(interval)
+	sql := fmt.Sprintf(
+		"SELECT %s(%s) AS value, DATE_TRUNC(TIMESTAMP_MILLIS(%s), %s) AS timeGroup, %s AS dimension FROM %s",
+		sqlFunc, selectExpr, quoteIdent(timeField), intervalFormat, quoteIdent(dim), quoteIdent(tableName),
+	)
+	if where != "" {
+		sql += " " + where
+	}
+	sql += " GROUP BY timeGroup, dimension ORDER BY timeGroup"
+	s.lastSqlStatement = sql
+
+	ctx = normalizeContext(ctx)
+	query := s.client.Query(sql)
+	query.Parameters = pb.params
+	it, err := query.Read(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("failed to execute query: %w", err)
+	}
+
+	result := make(map[entity.Timestamp]map[any]entity.Tuple[int64, float64])
+	var total float64
 	for {
 		var row map[string]bigquery.Value
 		err := it.Next(&row)
@@ -492,144 +581,178 @@ func (s *bqDatabaseQuery) Histogram2D(field string, function database.AggFunc, d
 			break
 		}
 		if err != nil {
-			return nil, 0, fmt.Errorf("error reading query result: %v", err)
+			return nil, 0, fmt.Errorf("error reading query result: %w", err)
 		}
 
-		// Extract the time group, dimension, and the aggregated value
-		timeGroup, ok := row["timeGroup"].(entity.Timestamp)
+		timeGroup, ok := row["timeGroup"].(time.Time)
 		if !ok {
-			return nil, 0, fmt.Errorf("unexpected value type for time group")
+			return nil, 0, fmt.Errorf("unexpected value type %T for time group", row["timeGroup"])
 		}
-
-		dimensionValue := row["dimension"]
-		aggValue, ok := row["value"].(float64)
-		if !ok {
-			return nil, 0, fmt.Errorf("unexpected value type for aggregation result")
+		aggValue, err := toFloat64Value(row["value"])
+		if err != nil {
+			return nil, 0, err
 		}
-
-		// Initialize map for this timestamp if not already present
-		if _, exists := result[timeGroup]; !exists {
-			result[timeGroup] = make(map[any]entity.Tuple[int64, float64])
+		ts := entity.Timestamp(timeGroup.UnixMilli())
+		inner, exists := result[ts]
+		if !exists {
+			inner = make(map[any]entity.Tuple[int64, float64])
+			result[ts] = inner
 		}
-
-		// Add the result to the map
-		result[timeGroup][dimensionValue] = entity.Tuple[int64, float64]{Key: 1, Value: aggValue}
+		inner[row["dimension"]] = entity.Tuple[int64, float64]{Key: 1, Value: aggValue}
 		total += aggValue
 	}
 
 	return result, total, nil
 }
 
-//TODO implement ToString method for logging/debugging
-
-// ToString returns the string representation of the query
+// ToString returns the string representation of the last executed query.
 func (s *bqDatabaseQuery) ToString() string {
 	return s.lastSqlStatement
 }
 
-// Unused methods for stubbing other parts of the query interface (if needed for future expansion)
-
-func (s *bqDatabaseQuery) FindSingle(keys ...string) (entity.Entity, error) {
+// FindSingle is not implemented in BigQuery.
+func (s *bqDatabaseQuery) FindSingle(ctx context.Context, keys ...string) (entity.Entity, error) {
 	return nil, fmt.Errorf("FindSingle is not implemented in BigQuery")
 }
 
-func (s *bqDatabaseQuery) GetMap(keys ...string) (map[string]entity.Entity, error) {
+// GetMap is not implemented in BigQuery.
+func (s *bqDatabaseQuery) GetMap(ctx context.Context, keys ...string) (map[string]entity.Entity, error) {
 	return nil, fmt.Errorf("GetMap is not implemented in BigQuery")
 }
 
-func (s *bqDatabaseQuery) GetIDs(keys ...string) ([]string, error) {
+// GetIDs is not implemented in BigQuery.
+func (s *bqDatabaseQuery) GetIDs(ctx context.Context, keys ...string) ([]string, error) {
 	return nil, fmt.Errorf("GetIDs is not implemented in BigQuery")
 }
 
-func (s *bqDatabaseQuery) Delete(keys ...string) (int64, error) {
+// Delete is not supported in BigQuery.
+func (s *bqDatabaseQuery) Delete(ctx context.Context, keys ...string) (int64, error) {
 	return 0, fmt.Errorf("delete operation is not supported in BigQuery")
 }
 
-func (s *bqDatabaseQuery) SetField(field string, value any, keys ...string) (int64, error) {
+// SetField is not supported in BigQuery.
+func (s *bqDatabaseQuery) SetField(ctx context.Context, field string, value any, keys ...string) (int64, error) {
 	return 0, fmt.Errorf("SetField operation is not supported in BigQuery")
 }
 
-func (s *bqDatabaseQuery) SetFields(fields map[string]any, keys ...string) (int64, error) {
+// SetFields is not supported in BigQuery.
+func (s *bqDatabaseQuery) SetFields(ctx context.Context, fields map[string]any, keys ...string) (int64, error) {
 	return 0, fmt.Errorf("SetFields operation is not supported in BigQuery")
 }
 
-// Generic function to map a map[string]interface{} to any struct using reflection
-func mapToStruct(m map[string]bigquery.Value, output interface{}) error {
-	val := reflect.ValueOf(output).Elem() // Get the value the pointer points to
-	typ := reflect.TypeOf(output).Elem()  // Get the type of the struct
+func getStructFieldMappings(typ reflect.Type) []structFieldMapping {
+	if cached, ok := structFieldMapCache.Load(typ); ok {
+		return cached.([]structFieldMapping)
+	}
 
-	for i := 0; i < val.NumField(); i++ {
-		field := val.Field(i)
-		structField := typ.Field(i)
-
-		// Get the JSON tag from the struct field
-		jsonTag := structField.Tag.Get("json")
+	mappings := make([]structFieldMapping, 0, typ.NumField())
+	for i := 0; i < typ.NumField(); i++ {
+		sf := typ.Field(i)
+		jsonTag := parseTagName(sf.Tag.Get("json"))
 		if jsonTag == "" {
 			continue
 		}
+		mappings = append(mappings, structFieldMapping{
+			index:   i,
+			jsonTag: jsonTag,
+		})
+	}
 
-		// Get the value from the map using the JSON tag
-		mapValue, exists := m[jsonTag]
-		if !exists {
-			continue // Skip if no corresponding value in the map
+	structFieldMapCache.Store(typ, mappings)
+	return mappings
+}
+
+// mapToStruct populates a struct pointer from a BigQuery row map using cached JSON tag mappings.
+func mapToStruct(m map[string]bigquery.Value, output any) error {
+	if output == nil {
+		return fmt.Errorf("output target is nil")
+	}
+	rv := reflect.ValueOf(output)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return fmt.Errorf("output target must be a non-nil pointer to struct, got %T", output)
+	}
+	val := rv.Elem()
+	if val.Kind() != reflect.Struct {
+		return fmt.Errorf("output target must point to a struct, got %s", val.Kind())
+	}
+
+	mappings := getStructFieldMappings(val.Type())
+	for _, fm := range mappings {
+		mapValue, exists := m[fm.jsonTag]
+		if !exists || mapValue == nil {
+			continue
+		}
+		field := val.Field(fm.index)
+		if !field.CanSet() {
+			continue
 		}
 
-		// Set the value based on the field type
-		if field.CanSet() {
-			switch field.Kind() {
+		switch field.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			switch v := mapValue.(type) {
+			case int64:
+				field.SetInt(v)
+			case int:
+				field.SetInt(int64(v))
+			case string:
+				if iv, err := strconv.ParseInt(v, 10, 64); err == nil {
+					field.SetInt(iv)
+				}
+			case time.Time:
+				field.SetInt(v.UTC().UnixMilli())
+			}
 
-			case reflect.Int, reflect.Int64:
-				// Handle int and int64 types
-				if v, ok := mapValue.(int64); ok {
-					field.SetInt(v)
-				} else if v, ok := mapValue.(int); ok {
-					field.SetInt(int64(v))
-				} else if v, ok := mapValue.(string); ok {
-					if iv, err := strconv.ParseInt(v, 10, 64); err == nil {
-						field.SetInt(iv)
-					}
-				} else if v, ok := mapValue.(time.Time); ok {
-					ms := v.UTC().UnixMilli()
-					field.SetInt(ms)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			switch v := mapValue.(type) {
+			case int64:
+				if v >= 0 {
+					field.SetUint(uint64(v))
 				}
-			case reflect.String:
-				// Handle string types
-				if v, ok := mapValue.(string); ok {
-					field.SetString(v)
+			case uint64:
+				field.SetUint(v)
+			case string:
+				if uv, err := strconv.ParseUint(v, 10, 64); err == nil {
+					field.SetUint(uv)
 				}
-			// Handle other cases such as floats, booleans, etc., if needed
-			case reflect.Float64:
-				if v, ok := mapValue.(float64); ok {
-					field.SetFloat(v)
-				}
-			case reflect.Bool:
-				if v, ok := mapValue.(bool); ok {
-					field.SetBool(v)
-				}
+			}
 
-			case reflect.Struct:
-				// Handle time.Time explicitly
-				if field.Type() == reflect.TypeOf(time.Time{}) {
-					switch v := mapValue.(type) {
-					case time.Time:
-						// Directly set the time.Time value
-						field.Set(reflect.ValueOf(v))
-					case string:
-						// Parse the string as a time value
-						parsedTime, err := time.Parse(time.RFC3339, v)
-						if err == nil {
-							field.Set(reflect.ValueOf(parsedTime))
-						}
-					case int64:
-						// Interpret the int64 as a UNIX timestamp in seconds
-						field.Set(reflect.ValueOf(time.Unix(v, 0)))
-					case float64:
-						// Interpret the float64 as a UNIX timestamp in seconds
-						field.Set(reflect.ValueOf(time.Unix(int64(v), 0)))
+		case reflect.String:
+			if v, ok := mapValue.(string); ok {
+				field.SetString(v)
+			}
+
+		case reflect.Float32, reflect.Float64:
+			switch v := mapValue.(type) {
+			case float64:
+				field.SetFloat(v)
+			case float32:
+				field.SetFloat(float64(v))
+			case int64:
+				field.SetFloat(float64(v))
+			}
+
+		case reflect.Bool:
+			if v, ok := mapValue.(bool); ok {
+				field.SetBool(v)
+			}
+
+		case reflect.Struct:
+			if field.Type() == timeType {
+				switch v := mapValue.(type) {
+				case time.Time:
+					field.Set(reflect.ValueOf(v))
+				case string:
+					if parsedTime, err := time.Parse(time.RFC3339, v); err == nil {
+						field.Set(reflect.ValueOf(parsedTime))
 					}
+				case int64:
+					field.Set(reflect.ValueOf(time.Unix(v, 0)))
+				case float64:
+					field.Set(reflect.ValueOf(time.Unix(int64(v), 0)))
 				}
 			}
 		}
 	}
+
 	return nil
 }

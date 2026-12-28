@@ -42,11 +42,12 @@ func TestDeviceLastActivityTime(t *testing.T) {
 	shardKey := "etecnic-1"
 	factory := NewDeviceLastActivityTime(shardKey)
 
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	qa := bqdb.AdvancedQuery(factory)
 
@@ -54,7 +55,7 @@ func TestDeviceLastActivityTime(t *testing.T) {
 
 	entities, err := qa.GroupBy("device_id", entity.TimePeriodCodes.UNDEFINED).
 		Max("end_time").
-		Compute()
+		Compute(t.Context())
 
 	if err != nil {
 		t.Fatal(err)

@@ -2,10 +2,9 @@ package test
 
 import (
 	"fmt"
-	"time"
+	"math/rand/v2"
 
 	. "github.com/go-yaaf/yaaf-common/entity"
-	"golang.org/x/exp/rand"
 )
 
 // FlowRecord represents a single flow record from the CSV data
@@ -54,31 +53,29 @@ func generateFlowRecords(count int) []Entity {
 	protocols := []string{"TCP", "UDP", "ICMP"}
 	streamIDs := []string{"etecnic-1", "etecnic-2", "etecnic-3"}
 
-	rand.Seed(uint64(time.Now().UnixNano())) // Seed random number generator
-
-	var records []Entity
+	records := make([]Entity, 0, count)
 
 	for i := 1; i <= count; i++ {
-		//startTime := time.Now().Add(time.Duration(-rand.Intn(1_000_000)) * time.Second).UnixMilli()
-		//endTime := startTime + int64(rand.Intn(300_000)) // Random duration between start and end
+		//startTime := time.Now().Add(time.Duration(-rand.IntN(1_000_000)) * time.Second).UnixMilli()
+		//endTime := startTime + int64(rand.IntN(300_000)) // Random duration between start and end
 
 		record := &FlowRecord{
 			FlowId:   int64(i),
-			DeviceId: fmt.Sprintf("device-%d", rand.Intn(100)),
+			DeviceId: fmt.Sprintf("device-%d", rand.IntN(100)),
 			//StartTime:     startTime / 1000,
 			//EndTime:       endTime / 1000,
-			SrcIP:         fmt.Sprintf("10.%d.%d.%d", rand.Intn(256), rand.Intn(256), rand.Intn(256)), // Random IP in 10.0.0.0/8
-			SrcPort:       rand.Intn(65535),
-			DstIP:         dstIPList[rand.Intn(len(dstIPList))], // Random IP from the given list
-			DstPort:       rand.Intn(65535),
-			PcktToSrv:     rand.Intn(1000),
-			PcktToClient:  rand.Intn(1000),
-			BytesToSrv:    rand.Intn(1_000_000),
-			BytesToClient: rand.Intn(1_000_000),
-			Protocol:      protocols[rand.Intn(len(protocols))],
-			Pcap:          fmt.Sprintf("trace-%d.pcap", rand.Intn(100)),
+			SrcIP:         fmt.Sprintf("10.%d.%d.%d", rand.IntN(256), rand.IntN(256), rand.IntN(256)), // Random IP in 10.0.0.0/8
+			SrcPort:       rand.IntN(65535),
+			DstIP:         dstIPList[rand.IntN(len(dstIPList))], // Random IP from the given list
+			DstPort:       rand.IntN(65535),
+			PcktToSrv:     rand.IntN(1000),
+			PcktToClient:  rand.IntN(1000),
+			BytesToSrv:    rand.IntN(1_000_000),
+			BytesToClient: rand.IntN(1_000_000),
+			Protocol:      protocols[rand.IntN(len(protocols))],
+			Pcap:          fmt.Sprintf("trace-%d.pcap", rand.IntN(100)),
 			Alerted:       false, // Random true/false
-			StreamId:      streamIDs[rand.Intn(len(streamIDs))],
+			StreamId:      streamIDs[rand.IntN(len(streamIDs))],
 		}
 		records = append(records, record)
 	}

@@ -43,11 +43,12 @@ func TestPortDistribution(t *testing.T) {
 	shardKey := "etecnic-1"
 	factory := NewPortDistribution(shardKey)
 
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	qa := bqdb.AdvancedQuery(factory)
 
@@ -57,7 +58,7 @@ func TestPortDistribution(t *testing.T) {
 
 	entities, err := qa.GroupBy("dst_port", entity.TimePeriodCodes.UNDEFINED).
 		CountAll("count").
-		Compute()
+		Compute(t.Context())
 
 	if err != nil {
 		t.Fatal(err)

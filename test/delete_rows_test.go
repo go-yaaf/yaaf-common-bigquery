@@ -19,12 +19,13 @@ func TestDeleteRowsFromFlow(t *testing.T) {
 	factory := NewFlowRecordEntity("etecnic-1-suri")
 	sql := fmt.Sprintf("delete from `{table_name}` where start_time >= %d and end_time <= %d", from, to)
 
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
-	affectedRecords, err := bqdb.ExecuteSQL(sql, factory().TABLE())
+	affectedRecords, err := bqdb.ExecuteSQL(t.Context(), sql, factory().TABLE())
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}

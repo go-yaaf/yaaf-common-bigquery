@@ -1,6 +1,18 @@
 package test
 
-import "time"
+import (
+	"os"
+	"time"
+)
+
+const defaultTestBqURI = "bq://shieldiot-staging:pulseiot"
+
+func testBqURI() string {
+	if uri := os.Getenv("BQ_TEST_URI"); uri != "" {
+		return uri
+	}
+	return defaultTestBqURI
+}
 
 // ConvertToTimestamp receives a datetime string in "DD-MM-YYYY HH:mm" format,
 // treats it as UTC, and returns the timestamp in milliseconds

@@ -35,17 +35,18 @@ func TestEq(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	flowRrecords, _, err := bqdb.Query(NewFlowRecordEntity(streamId)).
 		Filter(F("dst_ip").Eq("8.8.8.8")).
 		Limit(100).
 		Page(0).
-		Find()
+		Find(t.Context())
 
 	if err != nil {
 		t.Fatal(err)
@@ -82,11 +83,12 @@ func TestLike(t *testing.T) {
 		t.Skip("Skipping testing in CI environment")
 	}
 	//Filter(F("streamId").Eq(stream.(*Stream).Id)).
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	cb := func(entity entity.Entity) entity.Entity {
 		fr := entity.(*FlowRecord)
@@ -102,7 +104,7 @@ func TestLike(t *testing.T) {
 		Filter(F("src_ip").Like(ipPattern)).
 		Limit(1000).
 		Page(0).
-		Find()
+		Find(t.Context())
 
 	if err != nil {
 		t.Fatal(err)
@@ -144,11 +146,12 @@ func TestLikeAndNotInForString(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	cb := func(entity entity.Entity) entity.Entity {
 		fr := entity.(*FlowRecord)
@@ -169,7 +172,7 @@ func TestLikeAndNotInForString(t *testing.T) {
 		Filter(F("dst_ip").NotIn("1.1.1.1", "8.8.8.8", "8.8.4.4")).
 		Limit(1000).
 		Page(0).
-		Find()
+		Find(t.Context())
 
 	if err != nil {
 		t.Fatal(err)
@@ -210,11 +213,12 @@ func TestLikeAndRangAndNotInForString(t *testing.T) {
 		t.Skip("Skipping testing in CI environment")
 	}
 	//Filter(F("streamId").Eq(stream.(*Stream).Id)).
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	cb := func(entity entity.Entity) entity.Entity {
 		fr := entity.(*FlowRecord)
@@ -236,7 +240,7 @@ func TestLikeAndRangAndNotInForString(t *testing.T) {
 		Range("start_time", from, to).
 		Limit(1000).
 		Page(0).
-		Find()
+		Find(t.Context())
 
 	if err != nil {
 		t.Fatal(err)
@@ -277,11 +281,12 @@ func TestLikeAndRangeAndInAsArrayOfInt(t *testing.T) {
 		t.Skip("Skipping testing in CI environment")
 	}
 	//Filter(F("streamId").Eq(stream.(*Stream).Id)).
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	cb := func(entity entity.Entity) entity.Entity {
 		fr := entity.(*FlowRecord)
@@ -302,7 +307,7 @@ func TestLikeAndRangeAndInAsArrayOfInt(t *testing.T) {
 		Range("start_time", 1722540000000, 1722715200000).
 		Limit(1000).
 		Page(0).
-		Find()
+		Find(t.Context())
 
 	if err != nil {
 		t.Fatal(err)
@@ -342,11 +347,12 @@ func TestLikeAndRangeAndGt(t *testing.T) {
 		t.Skip("Skipping testing in CI environment")
 	}
 	//Filter(F("streamId").Eq(stream.(*Stream).Id)).
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 	cb := func(entity entity.Entity) entity.Entity {
 		fr := entity.(*FlowRecord)
 
@@ -367,7 +373,7 @@ func TestLikeAndRangeAndGt(t *testing.T) {
 		Range("start_time", from, to).
 		Limit(1000).
 		Page(0).
-		Find()
+		Find(t.Context())
 
 	if err != nil {
 		t.Fatal(err)
@@ -406,11 +412,12 @@ func TestLikeAndRangeAndInAsArrayOfString(t *testing.T) {
 		t.Skip("Skipping testing in CI environment")
 	}
 	//Filter(F("streamId").Eq(stream.(*Stream).Id)).
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	cb := func(entity entity.Entity) entity.Entity {
 		fr := entity.(*FlowRecord)
@@ -431,7 +438,7 @@ func TestLikeAndRangeAndInAsArrayOfString(t *testing.T) {
 		Range("start_time", from, to).
 		Limit(1000).
 		Page(0).
-		Find()
+		Find(t.Context())
 
 	if err != nil {
 		t.Fatal(err)
@@ -480,11 +487,12 @@ func TestLikeAndRangeAndInAsArrayOfStringAndOrderBy(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	cb := func(entity entity.Entity) entity.Entity {
 		fr := entity.(*FlowRecord)
@@ -506,7 +514,7 @@ func TestLikeAndRangeAndInAsArrayOfStringAndOrderBy(t *testing.T) {
 		Sort("bytes_to_srv").
 		Limit(1000).
 		Page(0).
-		Find()
+		Find(t.Context())
 
 	if err != nil {
 		t.Fatal(err)
@@ -556,17 +564,18 @@ func TestLikeAndRangeAndInAsArrayOfStringAndSum(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	touples, count, err := bqdb.Query(NewFlowRecordEntity(streamId)).
 		Filter(F("protocol").In([]string{"TCP", "UDP"})).
 		Filter(F("start_time").Gte(to)).
 		Filter(F("end_time").Lte(from)).
-		GroupAggregation("bytes_to_srv", "sum", "minute")
+		GroupAggregation(t.Context(), "bytes_to_srv", "sum", "minute")
 
 	if err != nil {
 		t.Fatal(err)
@@ -605,17 +614,18 @@ func TestLikeAndRangeAndInAsArrayOfStringAndMax(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	max, err := bqdb.Query(NewFlowRecordEntity(streamId)).
 		Filter(F("src_ip").Like(ipPattern)).
 		Filter(F("protocol").In([]string{"TCP", "UDP"})).
 		Range("start_time", from, to).
-		Aggregation("bytes_to_srv", "max")
+		Aggregation(t.Context(), "bytes_to_srv", "max")
 
 	if err != nil {
 		t.Fatal(err)
@@ -653,17 +663,18 @@ func TestLikeAndRangeAndInAsArrayOfStringAndAverage(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	avg, err := bqdb.Query(NewFlowRecordEntity(streamId)).
 		Filter(F("src_ip").Like(ipPattern)).
 		Filter(F("protocol").In([]string{"TCP", "UDP"})).
 		Range("start_time", from, to).
-		Aggregation("bytes_to_srv", "avg")
+		Aggregation(t.Context(), "bytes_to_srv", "avg")
 
 	if err != nil {
 		t.Fatal(err)
@@ -701,17 +712,18 @@ func TestLikeAndRangeAndInAsArrayOfStringAndCount(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	count, err := bqdb.Query(NewFlowRecordEntity(streamId)).
 		Filter(F("src_ip").Like(ipPattern)).
 		Filter(F("protocol").In([]string{"TCP", "UDP"})).
 		Range("start_time", from, to).
-		Count()
+		Count(t.Context())
 
 	if err != nil {
 		t.Fatal(err)
@@ -751,17 +763,18 @@ func TestLikeAndRangeAndInAsArrayOfStringAndGroupCount(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	result, count, err := bqdb.Query(NewFlowRecordEntity(streamId)).
 		Filter(F("src_ip").Like(ipPattern)).
 		Filter(F("protocol").In([]string{"TCP", "UDP"})).
 		Range("start_time", from, to).
-		GroupCount("src_ip")
+		GroupCount(t.Context(), "src_ip")
 
 	if err != nil {
 		t.Fatal(err)
@@ -794,14 +807,15 @@ func TestGroupCountOnly(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	result, count, err := bqdb.Query(NewFlowRecordEntity(streamId)).
-		GroupCount("src_ip")
+		GroupCount(t.Context(), "src_ip")
 
 	if err != nil {
 		t.Fatal(err)
@@ -835,16 +849,17 @@ func TestLikeAndRangeAndInAsArrayOfStringAndGroupAggregationForSum(t *testing.T)
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 	result, count, err := bqdb.Query(NewFlowRecordEntity(streamId)).
 		Filter(F("src_ip").Like(ipPattern)).
 		Filter(F("protocol").In([]string{"TCP", "UDP"})).
 		Range("start_time", from, to).
-		GroupAggregation("bytes_to_srv", "sum", "src_ip")
+		GroupAggregation(t.Context(), "bytes_to_srv", "sum", "src_ip")
 
 	if err != nil {
 		t.Fatal(err)
@@ -878,17 +893,18 @@ func TestLikeAndRangeAndInAsArrayOfStringAndGroupAggregationForCount(t *testing.
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	result, count, err := bqdb.Query(NewFlowRecordEntity(streamId)).
 		Filter(F("src_ip").Like(ipPattern)).
 		Filter(F("protocol").In([]string{"TCP", "UDP"})).
 		Range("start_time", from, to).
-		GroupAggregation("src_ip", "count")
+		GroupAggregation(t.Context(), "src_ip", "count")
 
 	if err != nil {
 		t.Fatal(err)
@@ -921,19 +937,20 @@ func TestExecDDL(t *testing.T) {
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	p := map[string][]string{
-		"shardKey":  {"demo"},
-		"tableName": {"flow-data"},
-		"sql":       {createFlowDataSql},
+		"shardKey": {"demo"},
+		"name":     {"flow-data"},
+		"sql":      {createFlowDataSql},
 	}
 
-	err = bqdb.ExecuteDDL(p)
+	err = bqdb.ExecuteDDL(t.Context(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -949,15 +966,16 @@ SELECT * EXCEPT(pcap,rec_id ) FROM {table_name} WHERE (
 	if os.Getenv("CI") != "" {
 		t.Skip("Skipping testing in CI environment")
 	}
-	bqdb, err := bigquerydb.NewBqDatabase("bq://shieldiot-staging:pulseiot")
+	bqdb, err := bigquerydb.NewBqDatabase(testBqURI())
 
 	if err != nil {
 		t.Fatalf("NewBqDatabase failed: %v", err)
 	}
+	defer bqdb.Close()
 
 	tbName := NewFlowRecordEntity("etecnic-1")().TABLE()
 
-	entities, err := bqdb.ExecuteQuery("", sql, tbName)
+	entities, err := bqdb.ExecuteQuery(t.Context(), "", sql, tbName)
 
 	if err != nil {
 		t.Fatalf("ExecuteQuery failed: %v", err)

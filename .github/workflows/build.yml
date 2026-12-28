@@ -9,7 +9,7 @@ env:
   run_vuln_scan: 'true'
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main_temp_disable" ]
 
 concurrency:
   group: release-${{ github.ref }}

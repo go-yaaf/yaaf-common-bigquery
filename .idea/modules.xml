@@ -2,7 +2,7 @@
 <project version="4">
   <component name="ProjectModuleManager">
     <modules>
-      <module fileurl="file://$PROJECT_DIR$/.idea/yaff-common-bigquery.iml" filepath="$PROJECT_DIR$/.idea/yaff-common-bigquery.iml" />
+      <module fileurl="file://$PROJECT_DIR$/.idea/yaaf-common-bigquery.iml" filepath="$PROJECT_DIR$/.idea/yaaf-common-bigquery.iml" />
     </modules>
   </component>
 </project>
